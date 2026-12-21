@@ -1,0 +1,75 @@
+# Checks each new or edited shared-results issue in the releases repo:
+# validate.mjs reads the submission block (the body is passed in an
+# environment variable, never put into the shell), then the issue is
+# labelled "valid", or "invalid" with a comment saying why. Nothing is
+# published here: the publisher's own script (scripts/sharedresults in
+# the app's repo) checks every submission again, merges and signs.
+#
+# Goes in the releases repo at .github/workflows/shared-results.yml, with
+# the check at .github/shared-results/validate.mjs.
+name: Check shared results
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: shared-results-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event.issue.state == 'open' && (contains(github.event.issue.body, '```mm-shared-results') || contains(github.event.issue.labels.*.name, 'shared-results'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Get the check (the repo's own copy, never the issue's)
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/shared-results
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check the submission
+        id: check
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          set +e
+          node .github/shared-results/validate.mjs > "$RUNNER_TEMP/verdict.txt"
+          echo "code=$?" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/verdict.txt"
+
+      - name: Label it, and say why when it isn't valid
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          CODE: ${{ steps.check.outputs.code }}
+        run: |
+          for l in shared-results:0e8a16 valid:2da44e invalid:d73a4a; do
+            gh label create "${l%%:*}" --repo "$REPO" --color "${l##*:}" 2>/dev/null || true
+          done
+          if [ "$CODE" = "0" ]; then
+            gh issue edit "$NUMBER" --repo "$REPO" --add-label shared-results,valid --remove-label invalid
+          else
+            gh issue edit "$NUMBER" --repo "$REPO" --add-label shared-results,invalid --remove-label valid
+            {
+              echo "This submission can't be used as it is:"
+              echo
+              echo '```text'
+              head -c 500 "$RUNNER_TEMP/verdict.txt"
+              echo
+              echo '```'
+              echo
+              echo "Share the results again from the app (AI Contacts › Share These Results) to make a fresh one. Please don't edit the block by hand: it's signed."
+            } > "$RUNNER_TEMP/comment.md"
+            gh issue comment "$NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/comment.md"
+          fi
