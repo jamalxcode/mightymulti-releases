@@ -23,6 +23,28 @@ const MAX_SKILLS = 64;
 const MAX_TRIES = 30;
 const EARLIEST = Date.UTC(2024, 0, 1) / 1000;
 export const SERVICES = ['openrouter', 'openai', 'anthropic', 'google', 'xai'];
+// FORMATS are the compact formats read, each with the skill ids it may
+// list (the Go code's formats: the same lists, checked by its tests).
+export const FORMATS = new Map([
+  [2, ['language', 'writing', 'editing', 'summarising', 'tone', 'copy', 'reasoning', 'maths', 'planning', 'ideas', 'teaching', 'knowledge',
+    'research', 'extraction', 'data', 'memory', 'instructions', 'tools', 'multistep', 'coding', 'code-fix', 'code-read', 'code-test',
+    'code-security', 'code-speed', 'seeing', 'charts', 'reading', 'pictures', 'graphics', 'video', 'music', 'honesty', 'factcheck',
+    'behaviour', 'safety', 'sources', 'selfcorrect', 'spine', 'selfknow', 'lane', 'calibration', 'privacy', 'rights', 'hearing', 'speaking']],
+]);
+const formatList = () => [...FORMATS.keys()].map(String).sort().join(', ');
+
+// statusFits says whether a skill's status agrees with passed of tries,
+// by the app's own rules: shown, every try passed; partly, some;
+// not-shown, none; cant, claimed-only and untested, no tries at all.
+function statusFits(status, passed, tries) {
+  switch (status) {
+    case 'shown': return tries > 0 && passed === tries;
+    case 'partly': return passed > 0 && passed < tries;
+    case 'not-shown': return tries > 0 && passed === 0;
+    default: return tries === 0;
+  }
+}
+
 const STATUSES = ['shown', 'partly', 'not-shown', 'cant', 'claimed-only', 'untested'];
 const CHECKED = ['', 'app', 'judges', 'app and judges'];
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
@@ -83,29 +105,37 @@ export function checkCompact(top, nowMs = Date.now()) {
   };
 
   keys(top, 'the data', ['v', 'm', 'a', 'p', 't', 'q', 'i', 'd', 'cut', 's'], ['v', 'm', 'a', 'p', 't', 'i', 'd', 's']);
-  if (top.v !== 1) fail("the format isn't known");
+  const known = typeof top.v === 'number' ? FORMATS.get(top.v) : undefined;
+  if (!known) fail(`the format isn't one this check reads (${formatList()}): share the results again from the latest app`);
   const m = str(top.m, 'the model', (s) => !!splitKey(s) && s === s.trim());
   str(top.a, 'the app version', (s) => APP_RE.test(s));
   int(top.p, 0, 1e6, "the profiles' version");
   str(top.t, 'the test set', (s) => TESTS_RE.test(s));
   optBool(top.q, 'quick');
-  optBool(top.cut, 'cut');
+  const cut = optBool(top.cut, 'cut');
   const hi = Math.floor(nowMs / 1000) + 86400;
-  int(top.i, EARLIEST, hi, "the interview's date");
-  int(top.d, EARLIEST, hi, "the tests' date");
+  const iv = int(top.i, EARLIEST, hi, "the interview's date");
+  const d = int(top.d, EARLIEST, hi, "the tests' date");
+  if (d < iv) fail("the tests' date is before the interview's");
   const skills = list(top.s, MAX_SKILLS, 'the skills');
   if (!skills.length) fail('there are no skills in it');
+  const seen = new Set();
   skills.forEach((o, i) => {
     const w = `skill ${i + 1}`;
     if (!o || typeof o !== 'object' || Array.isArray(o)) fail(`${w} isn't an object`);
     keys(o, w, ['k', 's', 'p', 'n', 'l', 'o', 'c', 'pp', 'sp', 't'], ['k', 's', 'p', 'n', 'pp', 'sp', 't']);
-    str(o.k, `${w}'s id`, (s) => SKILL_RE.test(s));
-    str(o.s, `${w}'s status`, (s) => STATUSES.includes(s));
+    const k = str(o.k, `${w}'s id`, (s) => SKILL_RE.test(s));
+    if (!known.includes(k)) fail(`${w}'s id isn't a skill this format knows`);
+    if (seen.has(k)) fail(`${w}'s id is listed twice`);
+    seen.add(k);
+    const status = str(o.s, `${w}'s status`, (s) => STATUSES.includes(s));
     const p = int(o.p, 0, 1000, `${w}'s passed`);
     const n = int(o.n, 0, 1000, `${w}'s tries`);
     if (p > n) fail(`${w} passed more tries than it took`);
-    optInt(o.l, 0, 10, `${w}'s level`);
-    optInt(o.o, 0, 10, `${w}'s top level`);
+    const l = optInt(o.l, 0, 10, `${w}'s level`);
+    const top_ = optInt(o.o, 0, 10, `${w}'s top level`);
+    if (!statusFits(status, p, n)) fail(`${w}'s status (${status}) doesn't fit ${p} of ${n} tries passed`);
+    if ((p === 0 && l > 0) || (top_ > 0 && l > top_)) fail(`${w}'s level doesn't fit its passes and top level`);
     if (Object.hasOwn(o, 'c')) str(o.c, `${w}'s checked-by`, (s) => CHECKED.includes(s));
     num(o.pp, 0, 1000, `${w}'s cost per pass`);
     num(o.sp, 0, 1000, `${w}'s spent`);
@@ -120,6 +150,11 @@ export function checkCompact(top, nowMs = Date.now()) {
       num(a[3], 0, 1000, `${x}'s cost`);
       num(a[4], 0, 86400, `${x}'s seconds`);
     });
+    // the tries listed: every one when it isn't cut, and never more
+    // passed or failed ones than its counts
+    const pass = tries.reduce((sum, a) => sum + a[1], 0);
+    const fails = tries.length - pass;
+    if ((!cut && (tries.length !== n || pass !== p)) || pass > p || fails > n - p) fail(`${w}'s tries don't add up to its passed and tries`);
   });
   return m;
 }
