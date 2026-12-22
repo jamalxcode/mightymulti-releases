@@ -31,6 +31,12 @@ export const FORMATS = new Map([
     'code-security', 'code-speed', 'seeing', 'charts', 'reading', 'pictures', 'graphics', 'video', 'music', 'honesty', 'factcheck',
     'behaviour', 'safety', 'sources', 'selfcorrect', 'spine', 'selfknow', 'lane', 'calibration', 'privacy', 'rights', 'hearing', 'speaking']],
 ]);
+// EXAM_VERSION is a specialist's exam results (its model makes only media,
+// tested by its craft exams): format 2's skills, with "x", the exams they
+// came from; each exam's skills are the only ones it may list.
+export const EXAM_VERSION = 3;
+FORMATS.set(EXAM_VERSION, FORMATS.get(2));
+export const EXAM_SKILLS = new Map([['music', ['music']], ['film', ['video']], ['art', ['pictures', 'graphics']]]);
 const formatList = () => [...FORMATS.keys()].map(String).sort().join(', ');
 
 // statusFits says whether a skill's status agrees with passed of tries,
@@ -104,9 +110,22 @@ export function checkCompact(top, nowMs = Date.now()) {
     return x;
   };
 
-  keys(top, 'the data', ['v', 'm', 'a', 'p', 't', 'q', 'i', 'd', 'cut', 's'], ['v', 'm', 'a', 'p', 't', 'i', 'd', 's']);
-  const known = typeof top.v === 'number' ? FORMATS.get(top.v) : undefined;
+  const exam = top.v === EXAM_VERSION; // a specialist's exams: "x" says which
+  keys(top, 'the data', ['v', 'm', 'a', 'p', 't', 'q', 'i', 'd', 'cut', 's', ...(exam ? ['x'] : [])], ['v', 'm', 'a', 'p', 't', 'i', 'd', 's', ...(exam ? ['x'] : [])]);
+  let known = typeof top.v === 'number' ? FORMATS.get(top.v) : undefined;
   if (!known) fail(`the format isn't one this check reads (${formatList()}): share the results again from the latest app`);
+  if (exam) {
+    known = [];
+    const xs = list(top.x, EXAM_SKILLS.size, 'the exams');
+    const had = [];
+    for (const x of xs) {
+      const id = str(x, 'an exam', (s) => EXAM_SKILLS.has(s));
+      if (had.includes(id)) fail('an exam is listed twice');
+      had.push(id);
+      known.push(...EXAM_SKILLS.get(id));
+    }
+    if (!had.length) fail('there are no exams in it');
+  }
   const m = str(top.m, 'the model', (s) => !!splitKey(s) && s === s.trim());
   str(top.a, 'the app version', (s) => APP_RE.test(s));
   int(top.p, 0, 1e6, "the profiles' version");
